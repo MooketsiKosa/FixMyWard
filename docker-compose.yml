@@ -1,0 +1,21 @@
+services:
+  db:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${SA_PASSWORD:?set it in .env}
+    volumes: [sql:/var/opt/mssql]
+    healthcheck:
+      test: /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -Q "SELECT 1"
+      interval: 10s
+      retries: 12
+  web:
+    build: .
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      ConnectionStrings__Default: Server=db;Database=FixMyWard;User Id=sa;Password=${SA_PASSWORD};TrustServerCertificate=True
+      DemoPassword: ${DEMO_PASSWORD:?set it in .env}
+    volumes: [files:/app/data]
+    depends_on:
+      db: { condition: service_healthy }
+volumes: { sql: {}, files: {} }
