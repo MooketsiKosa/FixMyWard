@@ -1,0 +1,68 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FixMyWard</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+body{font:16px system-ui,sans-serif;max-width:720px;margin:auto;padding:16px;background:#f3f5f4;color:#172421}
+h1{border-bottom:8px solid #f2b705;padding-bottom:8px}
+input,select,textarea,button{font:inherit;padding:8px;margin:4px 0;width:100%;box-sizing:border-box}
+button{background:#155e4b;color:#fff;border:0;cursor:pointer}
+article{background:#fff;border-left:6px solid #155e4b;padding:10px;margin:8px 0}
+#map{height:300px}[hidden]{display:none}
+</style></head><body>
+<h1>FixMyWard</h1><p>Demo with fictional data. Not an official municipal service.</p>
+<p id="msg" role="status"></p>
+<section id="auth"><input id="email" type="email" placeholder="Email"><input id="pw" type="password" placeholder="Password (8+ characters)">
+<button onclick="auth('login')">Log in</button><button onclick="auth('register')">Register as resident</button></section>
+<button id="out" onclick="logout()" hidden>Log out</button>
+<form id="new" hidden><h2>Report a problem</h2>
+<select name="category"><option>Pothole</option><option>Water leak</option><option>Streetlight</option><option>Illegal dumping</option></select>
+<textarea name="description" placeholder="What is wrong? (10+ characters)"></textarea>
+<p>Click the map below to mark the spot.</p><input type="hidden" name="lat"><input type="hidden" name="lng">
+<label>Photo (optional)<input type="file" name="photo" accept="image/jpeg,image/png"></label><button>Send report</button></form>
+<h2>Reports map</h2><div id="map"></div><div id="notes"></div><div id="users"></div>
+<h2>Track a report</h2><input id="ref" placeholder="FMW-..."><button onclick="track()">Track</button><pre id="tracked"></pre>
+<pre id="stats"></pre><div id="list"></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const $=id=>document.getElementById(id), steps=['Submitted','Acknowledged','Assigned','InProgress','Resolved','Closed'];
+let map, pin, role;
+async function api(url,opt){const r=await fetch(url,opt);const t=await r.text();const d=t?JSON.parse(t):{};
+ if(!r.ok){$('msg').textContent=d.detail||'Request failed ('+r.status+')';throw 0}return d}
+const post=(u,b)=>api(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
+async function auth(a){await post('/api/'+a,{email:$('email').value,password:$('pw').value});$('msg').textContent='';load()}
+async function logout(){await api('/api/logout',{method:'POST'});location.reload()}
+function el(tag,text,parent){const e=document.createElement(tag);e.textContent=text;parent.append(e);return e}
+async function load(){
+ role=(await api('/api/me')).role;
+ $('auth').hidden=!!role;$('out').hidden=!role;$('new').hidden=role!=='Resident';
+ if(!map){map=L.map('map').setView([-26.2041,28.0473],11);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(map);
+  map.on('click',e=>{if(role!=='Resident')return;pin?pin.setLatLng(e.latlng):pin=L.marker(e.latlng).addTo(map);
+   $('new').lat.value=e.latlng.lat;$('new').lng.value=e.latlng.lng})}
+ for(const m of await api('/api/map'))L.circleMarker([m.lat,m.lng]).bindPopup(`${m.category}: ${m.status}`).addTo(map);
+ if(!role)return;
+ $('notes').replaceChildren();for(const n of await api('/api/notifications'))el('p','Update: '+n.message,$('notes'));
+ if(role==='Admin')for(const u of await api('/api/users')){
+  const d=el('article',u.email,$('users')),rs=el('select','',d),ds=el('select','',d);
+  ['Resident','Staff','Supervisor','Admin'].forEach(x=>el('option',x,rs));rs.value=u.role;
+  ['Roads','Water','Electricity','Waste'].forEach(x=>el('option',x,ds));ds.value=u.department||'Roads';
+  el('button','Save role',d).onclick=async()=>{await api('/api/users/'+u.id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({role:rs.value,department:ds.value})});$('msg').textContent='Saved '+u.email}}
+ if(role==='Supervisor')$('stats').textContent=JSON.stringify(await api('/api/stats'),null,2);
+ $('list').replaceChildren();
+ for(const r of await api('/api/reports')){
+  const a=el('article','',$('list'));el('h3',`${r.reference}: ${r.category} (${r.status}, ${r.priority})`,a);el('p',r.description,a);
+  for(const h of r.history)el('div',`${new Date(h.at).toLocaleString()}: ${h.status}, ${h.note}`,a);
+  if(r.hasPhoto){const l=el('a','View photo',a);l.href=`/api/reports/${r.id}/photo`;l.target='_blank'}
+  if(role==='Resident')continue;
+  el('p',`Location: ${r.lat.toFixed(4)}, ${r.lng.toFixed(4)}`,a);
+  const i=steps.indexOf(r.status), next=[steps[i+1],r.status==='Resolved'&&'InProgress'].filter(Boolean);
+  if(!next.length)continue;
+  const s=el('select','',a);next.forEach(n=>el('option',n,s));
+  const note=el('input','',a);note.placeholder='Note for the resident';
+  el('button','Update status',a).onclick=async()=>{await post(`/api/reports/${r.id}/status`,{status:s.value,note:note.value});load()}
+ }}
+$('new').onsubmit=async e=>{e.preventDefault();const d=await api('/api/reports',{method:'POST',body:new FormData(e.target)});
+ $('msg').textContent='Sent. Reference: '+d.reference+(d.possibleDuplicate?' (possible duplicate nearby)':'');e.target.reset();load()};
+async function track(){const d=await api('/api/track/'+encodeURIComponent($('ref').value.trim()));
+ $('tracked').textContent=d.status+'\n'+d.history.map(h=>new Date(h.at).toLocaleString()+' '+h.status).join('\n')}
+load();
+</script></body></html>
